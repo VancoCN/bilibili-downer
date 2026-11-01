@@ -1,0 +1,16 @@
+# Windows 批处理必须是 CRLF，否则 cmd 解析会错位（git 默认会把换行统一成 LF）
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.py text eol=lf
+*.md text eol=lf
+*.spec text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.txt text eol=lf
+
+# 字体等二进制资源
+*.otf binary
+*.ttf binary
+*.png binary
+*.apk binary

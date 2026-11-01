@@ -1,0 +1,24 @@
+# 运行环境 / 依赖（不要提交，换机器用 setup.bat 重建）
+.venv/
+mobile/.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 运行时产物：账号凭证、ffmpeg、下载文件
+data/
+downloads/
+*.m4a
+*.mp3
+*.mp4
+
+# 打包产物
+mobile/.buildozer/
+mobile/bin/
+*.apk
+*.aab
+
+# 临时文件
+_m*.png
+_mtest.log
+*.log
