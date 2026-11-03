@@ -71,6 +71,40 @@ jobs:
           rm -rf mobile/.buildozer/android/platform/build-*/build/venv || true
           rm -rf mobile/.buildozer/android/platform/build-*/dists || true
 
+      - name: Patch p4a (workaround broken pip 26.1 bundled in CPython 3.14.2)
+        run: |
+          git clone --depth 1 https://github.com/kivy/python-for-android.git "$RUNNER_TEMP/p4a"
+          python - <<'PY'
+          import os, pathlib, re, sys
+
+          build_py = pathlib.Path(os.environ["RUNNER_TEMP"]) / "p4a" / "pythonforandroid" / "build.py"
+          src = build_py.read_text()
+          pattern = re.compile(r"^(\s*)shprint\(host_python, '-m', 'venv', 'venv'\)\s*$", re.M)
+          if not pattern.search(src):
+              sys.exit("anchor not found in p4a build.py, aborting")
+
+          replacement = (
+              r"\1# CI patch: build the venv with the interpreter that runs p4a (3.11).\n"
+              r"\1# CPython 3.14.2 bundles pip 26.1.x which crashes on import\n"
+              r"\1# (pip._internal.build_env.installer -> capture_logging).\n"
+              r"\1shprint(sh.Command(__import__('sys').executable), '-m', 'venv', 'venv')\n"
+              r"\1shprint(sh.bash, '-c', 'venv/bin/pip install -q -U \"pip<26\"')"
+          )
+          build_py.write_text(pattern.sub(replacement, src, count=1))
+          print("patched:", build_py)
+
+          spec = pathlib.Path("mobile/buildozer.spec")
+          text = spec.read_text()
+          if "p4a.source_dir" not in text:
+              text = text.replace(
+                  "[buildozer]",
+                  "p4a.source_dir = {}/p4a\n\n[buildozer]".format(os.environ["RUNNER_TEMP"]),
+                  1,
+              )
+              spec.write_text(text)
+          print([ln for ln in text.splitlines() if ln.startswith("p4a.source_dir")])
+          PY
+
       - name: Apply arch from input
         if: github.event_name == 'workflow_dispatch'
         working-directory: mobile
