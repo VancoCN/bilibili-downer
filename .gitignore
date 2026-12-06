@@ -23,3 +23,9 @@ _m*.png
 _mtest.log
 *.log
 dist/
+
+# 打包产物
+build/
+release/
+assets/_icon_preview.png
+*.spec

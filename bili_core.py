@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 import zipfile
 from dataclasses import dataclass, field
@@ -41,7 +42,11 @@ WEB_HEADERS = {
     "Origin": "https://www.bilibili.com",
 }
 
-ROOT_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    # PyInstaller 打出来的 exe：数据/下载目录跟着 exe 走，而不是解包出的临时目录
+    ROOT_DIR = Path(sys.executable).resolve().parent
+else:
+    ROOT_DIR = Path(__file__).resolve().parent
 DATA_DIR = ROOT_DIR / "data"
 DEFAULT_DOWNLOAD_DIR = ROOT_DIR / "downloads"
 ACCOUNT_FILE = DATA_DIR / "account.json"
