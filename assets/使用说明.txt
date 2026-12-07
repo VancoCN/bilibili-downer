@@ -6,14 +6,21 @@ B 站音视频下载器（Windows 免安装版）
 1. 双击 BiliDownloader.exe 启动，首次启动会比平时慢 2-4 秒（要解压运行库，正常现象）。
 2. 左上角粘贴 B 站链接（或复制分享文案后点「粘贴」），回车或点「解析链接」。
 3. 选视频/音频模式、清晰度、音轨，点「加入下载队列」。
-4. 下载完成的文件在 exe 旁边的 downloads 文件夹里，双击队列里的任务可直接打开。
+4. 想先看片：解析后点左侧「▶ 小窗预览」，约 3 秒就在窗口里播放（裁取最低清晰度前 2 分钟，
+   缓存在 data\preview，下次秒开）。双击队列里的任务也能预览已下载的文件，右键可打开文件或所在文件夹。
+5. 下载完成的文件在 exe 旁边的 downloads 文件夹里。
 
-关于 ffmpeg
-----------
-· 下载「音频 M4A」不需要 ffmpeg，开箱即用。
-· 下载「视频 MP4」或「音频 MP3」需要 ffmpeg 来合并/转码。
-· 第一次点这两个模式时，程序右上角会亮起「缺少 ffmpeg · 点击安装」，点一下就能自动下载（约 190MB，
-  解压到 exe 旁边的 data\ffmpeg\bin）。也可以自己把 ffmpeg.exe、ffprobe.exe 放进那个目录。
+ffmpeg（视频合并 / MP3 转码要用）
+--------------------------------
+本程序有两个版本，按你拿到的包区分：
+
+· 完整版（BiliDownloader-win64-full.zip）
+  已经内置 ffmpeg，解压后目录里自带 data\ffmpeg\bin\，视频 MP4 和音频 MP3 开箱即用，不需要联网下载。
+
+· 精简版（BiliDownloader-win64-lite.zip，只有一个 exe）
+  下载「音频 M4A」不需要 ffmpeg；要用「视频 MP4 / 音频 MP3」时，程序右上角会亮起
+  「缺少 ffmpeg · 点击安装」，点一下自动下载（约 190MB，解压到 exe 旁边的 data\ffmpeg\bin）。
+  也可以自己把 ffmpeg.exe、ffprobe.exe 放进那个目录。
 
 登录（可选，能解锁 1080P/大会员清晰度）
 --------------------------------------
@@ -22,10 +29,11 @@ B 站音视频下载器（Windows 免安装版）
 
 文件说明
 --------
-BiliDownloader.exe   主程序（单文件，不需要安装 Python）
-使用说明.txt         本文件
+BiliDownloader.exe      主程序（单文件，不需要安装 Python）
+使用说明.txt            本文件
+data\ffmpeg\bin\        仅完整版自带，视频/MP3 所需的 ffmpeg
 
-推荐环境：Windows 10/11 64 位。程序会在自己旁边生成这几个文件夹：
+推荐环境：Windows 10/11 64 位。程序会在自己旁边生成：
   data\       账号凭证、ffmpeg
   downloads\  下载的音视频
 

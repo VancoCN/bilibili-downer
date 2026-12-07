@@ -15,6 +15,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import time
 import zipfile
 from dataclasses import dataclass, field
@@ -43,7 +45,11 @@ WEB_HEADERS = {
     "Origin": "https://www.bilibili.com",
 }
 
-ROOT_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    # PyInstaller 打出来的 exe：数据/下载目录跟着 exe 走，而不是解包出的临时目录
+    ROOT_DIR = Path(sys.executable).resolve().parent
+else:
+    ROOT_DIR = Path(__file__).resolve().parent
 DATA_DIR = ROOT_DIR / "data"
 DEFAULT_DOWNLOAD_DIR = ROOT_DIR / "downloads"
 ACCOUNT_FILE = DATA_DIR / "account.json"
@@ -80,6 +86,7 @@ class Stream:
     abr: float = 0
     tbr: float = 0
     has_audio: bool = False  # 视频流是否自带音轨（渐进流）
+    url: str = ""  # 直链（小窗预览用，交给 ffmpeg 直接裁片段）
 
     @property
     def size_text(self) -> str:
@@ -456,6 +463,7 @@ def _parse_streams(info: dict) -> list[Stream]:
                     codec=codec,
                     tbr=float(fmt.get("tbr") or 0),
                     has_audio=has_audio,
+                    url=str(fmt.get("url") or ""),
                 )
             )
         else:
@@ -475,6 +483,7 @@ def _parse_streams(info: dict) -> list[Stream]:
                     acodec=acodec,
                     abr=abr,
                     tbr=float(fmt.get("tbr") or 0),
+                    url=str(fmt.get("url") or ""),
                 )
             )
     # 视频按清晰度倒序，音频按码率倒序
@@ -636,6 +645,53 @@ def _open_stream(url: str) -> requests.Response:
 
 
 
+def clip_preview(
+    video: Stream,
+    audio: Optional[Stream],
+    out_path: Path,
+    seconds: int = 120,
+) -> Path:
+    """用 ffmpeg 直接从直链裁出开头 N 秒（音视频一起），供小窗预览。
+
+    比"先整段下载再播放"快得多：实测 20 秒片段约 1 秒、1.5MB。
+    """
+    ffmpeg_dir = find_ffmpeg()
+    if not ffmpeg_dir:
+        raise BiliError("预览需要 ffmpeg，请先点右上角安装")
+    exe = Path(ffmpeg_dir) / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    header = (
+        "Referer: https://www.bilibili.com\r\n"
+        f"User-Agent: {WEB_HEADERS.get('User-Agent', 'Mozilla/5.0')}\r\n"
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [str(exe), "-hide_banner", "-loglevel", "error", "-y",
+           "-headers", header, "-i", video.url]
+    if audio is not None and audio.url and not video.has_audio:
+        cmd += ["-headers", header, "-i", audio.url]
+    cmd += ["-t", str(seconds), "-c", "copy", "-movflags", "+faststart", str(out_path)]
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size < 4096:
+        detail = (proc.stderr or "").strip().splitlines()
+        raise BiliError("裁取预览片段失败：" + (detail[-1] if detail else "未知错误"))
+    return out_path
+
+
+def ensure_on_path(folder: Optional[str]) -> None:
+    """把 ffmpeg 目录临时加入 PATH。
+
+    yt-dlp 的 FFmpegFD.available() 会用不带参数的 FFmpegPostProcessor() 判断，
+    忽略 ffmpeg_location、只认 PATH；不加这一步，按范围下载（小窗预览）会误报缺 ffmpeg。
+    """
+    if not folder:
+        return
+    current = os.environ.get("PATH", "")
+    parts = current.split(os.pathsep)
+    if folder in parts:
+        return
+    os.environ["PATH"] = folder + os.pathsep + current
+
+
 def find_ffmpeg() -> Optional[str]:
     """返回 ffmpeg 所在目录（yt-dlp 需要目录而不是 exe 路径）。"""
     candidates = []
@@ -794,6 +850,7 @@ class Downloader:
         outdir = Path(spec.outdir)
         outdir.mkdir(parents=True, exist_ok=True)
         ffmpeg_dir = find_ffmpeg()
+        ensure_on_path(ffmpeg_dir)
         if spec.mode in ("video", "mp3") and not ffmpeg_dir:
             raise BiliError("未找到 ffmpeg，无法合并音视频 / 转码。请点击界面右下角“下载 ffmpeg”")
 

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 import requests
-from PySide6.QtCore import QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -29,13 +29,24 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QSizePolicy,
+    QSlider,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
+
+try:  # QtMultimedia 在 PySide6-Addons 里，缺失时自动隐藏预览功能
+    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+    from PySide6.QtMultimediaWidgets import QVideoWidget
+
+    MEDIA_AVAILABLE = True
+except ImportError:  # pragma: no cover - 只在精简安装时走到
+    MEDIA_AVAILABLE = False
 
 import bili_core as core
 from bili_core import (
@@ -55,6 +66,8 @@ MODE_AUDIO = "audio"
 MODE_MP3 = "mp3"
 
 CODEC_ORDER = {"H.264": 0, "H.265": 1, "AV1": 2, "VP9": 3}
+
+PREVIEW_SECONDS = 120  # 小窗预览只取前 2 分钟
 
 QSS = """
 * { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; }
@@ -531,6 +544,184 @@ class QueuedTask:
 # --------------------------------------------------------------------------- #
 # 主窗口
 # --------------------------------------------------------------------------- #
+class VideoPreview(QWidget):
+    """小窗播放器：播放本地音视频，带进度条、音量、关闭。"""
+
+    closed = Signal()
+    failed = Signal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setStyleSheet("background: transparent;")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        self.video = QVideoWidget()
+        self.video.setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
+        self.video.setMinimumHeight(150)
+        self.video.setStyleSheet("background: #000000; border-radius: 12px;")
+        layout.addWidget(self.video, 1)
+
+        self.audio_hint = QLabel("♪ 音频播放中", self.video)
+        self.audio_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.audio_hint.setStyleSheet("color: #8b90a3; font-size: 15px; background: transparent;")
+        self.audio_hint.setVisible(False)
+
+        self.player = QMediaPlayer(self)
+        self.audio_out = QAudioOutput(self)
+        self.audio_out.setVolume(0.75)
+        self.player.setAudioOutput(self.audio_out)
+        self.player.setVideoOutput(self.video)
+        self.player.positionChanged.connect(self._on_position)
+        self.player.durationChanged.connect(self._on_duration)
+        self.player.playbackStateChanged.connect(self._on_state)
+        self.player.errorOccurred.connect(self._on_error)
+        self.player.mediaStatusChanged.connect(self._on_status)
+
+        bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(6)
+
+        self.play_btn = QPushButton("❚❚")
+        self.play_btn.setFixedSize(30, 26)
+        self.play_btn.clicked.connect(self.toggle)
+        bar.addWidget(self.play_btn)
+
+        self.pos_slider = QSlider(Qt.Orientation.Horizontal)
+        self.pos_slider.setRange(0, 1000)
+        self.pos_slider.sliderMoved.connect(self._seek)
+        bar.addWidget(self.pos_slider, 1)
+
+        self.time_label = QLabel("0:00")
+        self.time_label.setObjectName("muted")
+        self.time_label.setFixedWidth(42)
+        bar.addWidget(self.time_label)
+
+        self.vol_slider = QSlider(Qt.Orientation.Horizontal)
+        self.vol_slider.setRange(0, 100)
+        self.vol_slider.setValue(75)
+        self.vol_slider.setFixedWidth(58)
+        self.vol_slider.valueChanged.connect(lambda v: self.audio_out.setVolume(v / 100))
+        bar.addWidget(self.vol_slider)
+
+        close_btn = QPushButton("✕")
+        close_btn.setFixedSize(26, 26)
+        close_btn.clicked.connect(self.stop)
+        bar.addWidget(close_btn)
+
+        layout.addLayout(bar)
+
+        self._seeking = False
+        self.player.setAudioOutput(self.audio_out)
+
+    # -- 对外 --------------------------------------------------------------
+    def play_file(self, path: str) -> None:
+        self.player.setSource(QUrl.fromLocalFile(path))
+        self.player.play()
+
+    def is_playing(self) -> bool:
+        return self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+
+    def toggle(self) -> None:
+        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.player.pause()
+        else:
+            self.player.play()
+
+    def stop(self) -> None:
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.audio_hint.setVisible(False)
+        self.closed.emit()
+
+    # -- 事件 --------------------------------------------------------------
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.audio_hint.setGeometry(self.video.rect())
+
+    def _on_position(self, pos: int) -> None:
+        if not self._seeking and self.player.duration() > 0:
+            self.pos_slider.setValue(int(pos * 1000 / self.player.duration()))
+        self.time_label.setText(format_duration(pos / 1000))
+
+    def _on_duration(self, dur: int) -> None:
+        self.pos_slider.setRange(0, 1000)
+
+    def _seek(self, value: int) -> None:
+        self._seeking = True
+        dur = self.player.duration()
+        if dur > 0:
+            self.player.setPosition(int(dur * value / 1000))
+        self._seeking = False
+
+    def _on_state(self, state) -> None:
+        playing = state == QMediaPlayer.PlaybackState.PlayingState
+        self.play_btn.setText("❚❚" if playing else "▶")
+
+    def _on_status(self, status) -> None:
+        if status in (
+            QMediaPlayer.MediaStatus.LoadedMedia,
+            QMediaPlayer.MediaStatus.BufferedMedia,
+            QMediaPlayer.MediaStatus.BufferingMedia,
+        ):
+            self.audio_hint.setVisible(not self.player.hasVideo())
+
+    def _on_error(self, _err, message: str) -> None:
+        self.failed.emit(message or "无法播放该文件")
+
+
+class PreviewWorker(QThread):
+    """准备预览片源：优先用缓存，否则下最低清晰度并合并成小 mp4。"""
+
+    progress = Signal(dict)
+    done = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, info: VideoInfo, page: Page, account: BiliAccount) -> None:
+        super().__init__()
+        self.info = info
+        self.page = page
+        self.account = account
+
+    def cache_dir(self) -> Path:
+        folder = core.DATA_DIR / "preview"
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    def run(self) -> None:
+        try:
+            folder = self.cache_dir()
+            name = f"{self.info.bvid}_p{self.page.index}"
+            target = folder / f"{name}.mp4"
+            if target.exists() and target.stat().st_size > 4096:
+                self.done.emit(str(target))
+                return
+
+            if not self.page.videos:
+                self.failed.emit("该分 P 没有视频流，无法预览画面")
+                return
+            video = min(self.page.videos, key=lambda s: s.height)
+            audio = self.page.audios[0] if self.page.audios else None
+            # 直接用 ffmpeg 从直链裁前 N 秒，比整段下载快一个数量级
+            path = core.clip_preview(video, audio, target, PREVIEW_SECONDS)
+            self._trim_cache(folder)
+            self.done.emit(str(path))
+        except BiliError as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(f"预览准备失败：{exc}")
+
+    @staticmethod
+    def _trim_cache(folder: Path, keep: int = 12) -> None:
+        try:
+            files = sorted(folder.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for old in files[keep:]:
+                old.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -540,6 +731,7 @@ class MainWindow(QMainWindow):
         self.cover_worker: Optional[CoverWorker] = None
         self.worker: Optional[DownloadWorker] = None
         self.ffmpeg_worker: Optional[FfmpegWorker] = None
+        self.preview_worker: Optional[PreviewWorker] = None
         self.tasks: list[QueuedTask] = []
         self.mode = MODE_VIDEO
         self.ffmpeg_dir: Optional[str] = core.find_ffmpeg()
@@ -636,8 +828,32 @@ class MainWindow(QMainWindow):
         self.hint_label.setWordWrap(True)
         layout.addWidget(self.hint_label)
 
+        self.media_stack = QStackedWidget()
+        self.media_stack.setFixedHeight(212)
         self.cover = CoverLabel()
-        layout.addWidget(self.cover)
+        self.media_stack.addWidget(self.cover)
+        self.preview: Optional[VideoPreview] = None
+        if MEDIA_AVAILABLE:
+            self.preview = VideoPreview()
+            self.preview.closed.connect(self._close_preview)
+            self.preview.failed.connect(lambda m: self._set_hint(m, "err"))
+            self.preview.player.playbackStateChanged.connect(self._sync_preview_btn)
+            self.media_stack.addWidget(self.preview)
+        layout.addWidget(self.media_stack)
+
+        preview_row = QHBoxLayout()
+        preview_row.setSpacing(8)
+        self.preview_btn = QPushButton("▶ 小窗预览")
+        self.preview_btn.setFixedHeight(30)
+        self.preview_btn.setEnabled(False)
+        self.preview_btn.clicked.connect(self.start_preview)
+        preview_row.addWidget(self.preview_btn)
+        self.preview_tip = QLabel(
+            "取最低清晰度前 2 分钟，缓存后秒开" if MEDIA_AVAILABLE else "需安装 PySide6-Addons 才能预览"
+        )
+        self.preview_tip.setObjectName("muted")
+        preview_row.addWidget(self.preview_tip, 1)
+        layout.addLayout(preview_row)
 
         self.title_label = QLabel("尚未解析")
         self.title_label.setObjectName("videoTitle")
@@ -680,7 +896,8 @@ class MainWindow(QMainWindow):
             "小贴士\n"
             "· 直接把链接或分享文案拖进窗口即可解析\n"
             "· 复制链接后点“粘贴”会自动开始解析\n"
-            "· 双击队列里的任务可打开已下载的文件"
+            "· 双击队列里的任务可在小窗预览，右键可打开文件"
+            "· 解析后点「小窗预览」可直接看片，不用先下载"
         )
         tip.setObjectName("muted")
         tip.setWordWrap(True)
@@ -780,7 +997,9 @@ class MainWindow(QMainWindow):
 
         self.queue_list = QListWidget()
         self.queue_list.setMinimumHeight(120)
-        self.queue_list.itemDoubleClicked.connect(self._open_task_file)
+        self.queue_list.itemDoubleClicked.connect(self._preview_task)
+        self.queue_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.queue_list.customContextMenuRequested.connect(self._queue_menu)
         ql.addWidget(self.queue_list, 1)
 
         prog_row = QHBoxLayout()
@@ -917,6 +1136,9 @@ class MainWindow(QMainWindow):
         self.info = info
         self.parse_btn.setEnabled(True)
         self.parse_btn.setText("重新解析")
+        self._close_preview()
+        self.preview_btn.setEnabled(MEDIA_AVAILABLE)
+        self.preview_btn.setText("▶ 小窗预览")
         pages = len(info.pages)
         tip = f"解析成功 · 共 {pages} 个分 P" if pages > 1 else "解析成功"
         self._set_hint(tip, "hintOk")
@@ -1303,6 +1525,100 @@ class MainWindow(QMainWindow):
         except OSError:
             pass
 
+    # ---------------------------------------------------------- 小窗预览
+    def start_preview(self) -> None:
+        if not MEDIA_AVAILABLE or self.preview is None:
+            self._set_hint("预览需要 PySide6-Addons：pip install PySide6-Addons", "err")
+            return
+        if self.media_stack.currentIndex() == 1 and self.preview.is_playing():
+            self.preview.toggle()
+            return
+        if self.preview_worker is not None and self.preview_worker.isRunning():
+            return
+        page = self.current_page()
+        if self.info is None or page is None:
+            self._set_hint("请先解析链接", "err")
+            return
+        if not self.ffmpeg_dir:
+            self._set_hint("预览需要 ffmpeg 合并音视频，请先点右上角安装", "err")
+            return
+        self.preview_btn.setEnabled(False)
+        self.preview_btn.setText("准备预览…")
+        self._set_hint("正在准备预览片源（取最低清晰度）…", "hint")
+        self.preview_worker = PreviewWorker(self.info, page, self.account)
+        self.preview_worker.progress.connect(self._on_preview_progress)
+        self.preview_worker.done.connect(self._on_preview_ready)
+        self.preview_worker.failed.connect(self._on_preview_failed)
+        self.preview_worker.start()
+        self._log(f"准备预览：{self.info.bvid} P{page.index}（最低清晰度）")
+
+    def _on_preview_progress(self, data: dict) -> None:
+        pct = int(float(data.get("pct") or 0) * 100)
+        self.preview_btn.setText(f"准备 {pct}%")
+
+    def _on_preview_ready(self, path: str) -> None:
+        self.preview_btn.setEnabled(True)
+        self.preview_btn.setText("▶ 小窗预览")
+        if self.preview is None:
+            return
+        self.media_stack.setCurrentIndex(1)
+        self.preview.play_file(path)
+        self.preview_btn.setText("❚❚ 暂停预览")
+        self._set_hint("小窗预览中，点 ✕ 收起", "hintOk")
+        self._log(f"预览就绪：{Path(path).name}")
+
+    def _on_preview_failed(self, message: str) -> None:
+        self.preview_btn.setEnabled(True)
+        self.preview_btn.setText("▶ 小窗预览")
+        self._set_hint(message, "err")
+        self._log(f"预览失败：{message}")
+
+    def _sync_preview_btn(self, state) -> None:
+        if getattr(self.preview, "isHidden", lambda: True)() or self.media_stack.currentIndex() != 1:
+            return
+        playing = state == QMediaPlayer.PlaybackState.PlayingState
+        self.preview_btn.setText("❚❚ 暂停预览" if playing else "▶ 继续预览")
+
+    def _close_preview(self) -> None:
+        if self.preview is not None:
+            self.preview.player.stop()
+            self.preview.player.setSource(QUrl())
+        if hasattr(self, "media_stack"):
+            self.media_stack.setCurrentIndex(0)
+        if hasattr(self, "preview_btn"):
+            self.preview_btn.setText("▶ 小窗预览")
+
+    def _preview_task(self, item: QListWidgetItem) -> None:
+        for task in self.tasks:
+            if task.item is item:
+                path = Path(task.path) if task.path else None
+                if path is None or not path.exists():
+                    self._set_hint("这个任务还没有可播放的文件", "err")
+                    return
+                if MEDIA_AVAILABLE and self.preview is not None:
+                    self.media_stack.setCurrentIndex(1)
+                    self.preview.play_file(str(path))
+                    self._set_hint(f"正在预览：{path.name}", "hintOk")
+                else:
+                    self._reveal(path)
+                return
+
+    def _reveal_task(self, item: QListWidgetItem) -> None:
+        for task in self.tasks:
+            if task.item is item and task.path and Path(task.path).exists():
+                self._reveal(Path(task.path).parent)
+                return
+
+    def _queue_menu(self, pos) -> None:
+        item = self.queue_list.itemAt(pos)
+        if item is None:
+            return
+        menu = QMenu(self)
+        menu.addAction("小窗预览", lambda: self._preview_task(item))
+        menu.addAction("用默认播放器打开", lambda: self._open_task_file(item))
+        menu.addAction("在文件夹中显示", lambda: self._reveal_task(item))
+        menu.exec(self.queue_list.mapToGlobal(pos))
+
     # -------------------------------------------------------------- 其它操作
     def _choose_dir(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "选择下载目录", self.dir_edit.text())
@@ -1378,9 +1694,12 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._save_settings()
+        self._close_preview()
         if self.worker is not None:
             self.worker.cancel()
             self.worker.wait(1500)
+        if self.preview_worker is not None and self.preview_worker.isRunning():
+            self.preview_worker.wait(1500)
         super().closeEvent(event)
 
 
