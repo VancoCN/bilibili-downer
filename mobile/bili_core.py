@@ -122,6 +122,7 @@ class VideoInfo:
     desc: str
     webpage_url: str
     pages: list[Page] = field(default_factory=list)
+    kind: str = "single"  # single | pages（多 P） | favlist（收藏夹/合集列表）
 
     @property
     def is_multi(self) -> bool:
@@ -577,6 +578,8 @@ def probe(text: str, account: Optional[BiliAccount] = None) -> VideoInfo:
                 )
             )
         title = str(info.get("title") or first.get("title") or "未命名")
+        is_favlist = bool(re.search(r"favlist|/medialist/(?:detail|play)/|/list/|/series/", url))
+        kind = "favlist" if is_favlist else ("pages" if len(pages) > 1 else "single")
         video = VideoInfo(
             bvid=re.sub(r"_p\d+$", "", str(first.get("id") or "")),
             title=title,
@@ -586,6 +589,7 @@ def probe(text: str, account: Optional[BiliAccount] = None) -> VideoInfo:
             desc=str(info.get("description") or ""),
             webpage_url=str(info.get("webpage_url") or url),
             pages=pages,
+            kind=kind,
         )
     else:
         video = VideoInfo(

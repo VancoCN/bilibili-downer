@@ -18,6 +18,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -891,6 +892,35 @@ class MainWindow(QMainWindow):
         self.page_row.setVisible(False)
         layout.addWidget(self.page_row)
 
+        self.all_pages_check = QCheckBox("下载全部分 P（逐个加入队列）")
+        self.all_pages_check.setVisible(False)
+        self.all_pages_check.toggled.connect(self._on_all_pages_toggled)
+        layout.addWidget(self.all_pages_check)
+
+        self.fav_panel = QWidget()
+        fav_box = QVBoxLayout(self.fav_panel)
+        fav_box.setContentsMargins(0, 0, 0, 0)
+        fav_box.setSpacing(6)
+        fav_head = QHBoxLayout()
+        fav_head.setSpacing(8)
+        self.fav_title = QLabel("收藏夹")
+        self.fav_title.setObjectName("muted")
+        fav_head.addWidget(self.fav_title)
+        fav_head.addStretch(1)
+        for text, width, state in (("全选", 48, True), ("全不选", 56, False)):
+            btn = QPushButton(text)
+            btn.setFixedHeight(24)
+            btn.setFixedWidth(width)
+            btn.clicked.connect(lambda _c=False, st=state: self._set_fav_checked(st))
+            fav_head.addWidget(btn)
+        fav_box.addLayout(fav_head)
+        self.fav_list = QListWidget()
+        self.fav_list.setFixedHeight(112)
+        self.fav_list.itemChanged.connect(lambda *_: self._update_fav_title())
+        fav_box.addWidget(self.fav_list)
+        self.fav_panel.setVisible(False)
+        layout.addWidget(self.fav_panel)
+
         layout.addStretch(1)
         tip = QLabel(
             "小贴士\n"
@@ -902,6 +932,7 @@ class MainWindow(QMainWindow):
         tip.setObjectName("muted")
         tip.setWordWrap(True)
         tip.setStyleSheet("border-top: 1px solid #232734; padding-top: 10px;")
+        self.tip_block = tip
         layout.addWidget(tip)
         return frame
 
@@ -1140,7 +1171,12 @@ class MainWindow(QMainWindow):
         self.preview_btn.setEnabled(MEDIA_AVAILABLE)
         self.preview_btn.setText("▶ 小窗预览")
         pages = len(info.pages)
-        tip = f"解析成功 · 共 {pages} 个分 P" if pages > 1 else "解析成功"
+        if info.kind == "favlist":
+            tip = f"收藏夹解析成功 · {pages} 个视频，可勾选后批量下载"
+        elif pages > 1:
+            tip = f"解析成功 · 共 {pages} 个分 P"
+        else:
+            tip = "解析成功"
         self._set_hint(tip, "hintOk")
         self._log(f"解析成功：{info.title}（{pages} P）")
 
@@ -1166,14 +1202,34 @@ class MainWindow(QMainWindow):
 
         self.page_combo.blockSignals(True)
         self.page_combo.clear()
-        if pages > 1:
-            self.page_combo.addItem(f"全部 P（共 {pages} 个，逐个加入队列）", 0)
         for page in info.pages:
             label = f"P{page.index} · {page.title}（{format_duration(page.duration)}）"
             self.page_combo.addItem(label, page.index)
-        self.page_combo.setCurrentIndex(1 if pages > 1 else 0)
+        self.page_combo.setCurrentIndex(0)
         self.page_combo.blockSignals(False)
-        self.page_row.setVisible(pages > 1)
+
+        is_fav = info.kind == "favlist"
+        self.page_row.setVisible(pages > 1 and not is_fav)
+        self.all_pages_check.setVisible(pages > 1 and not is_fav)
+        self.all_pages_check.setChecked(False)
+        self.page_combo.setEnabled(True)
+
+        self.fav_list.blockSignals(True)
+        self.fav_list.clear()
+        if is_fav:
+            for page in info.pages:
+                item = QListWidgetItem(
+                    f"P{page.index} · {page.title}（{format_duration(page.duration)}）"
+                )
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Checked)
+                item.setData(Qt.ItemDataRole.UserRole, page)
+                self.fav_list.addItem(item)
+        self.fav_list.blockSignals(False)
+        self.fav_panel.setVisible(is_fav)
+        self.preview_tip.setVisible(not is_fav)
+        self.tip_block.setVisible(not is_fav)
+        self._update_fav_title()
 
         if info.cover:
             self.cover.set_placeholder("封面加载中…")
@@ -1343,6 +1399,31 @@ class MainWindow(QMainWindow):
         self._update_estimate()
 
     # -------------------------------------------------------------- 下载
+    def _on_all_pages_toggled(self, checked: bool) -> None:
+        self.page_combo.setEnabled(not checked)
+
+    def _set_fav_checked(self, checked: bool) -> None:
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        for i in range(self.fav_list.count()):
+            self.fav_list.item(i).setCheckState(state)
+
+    def _update_fav_title(self) -> None:
+        total = self.fav_list.count()
+        picked = sum(
+            1 for i in range(total) if self.fav_list.item(i).checkState() == Qt.CheckState.Checked
+        )
+        self.fav_title.setText(f"收藏夹 · 已选 {picked}/{total}")
+
+    def _selected_fav_pages(self) -> list[Page]:
+        pages = []
+        for i in range(self.fav_list.count()):
+            item = self.fav_list.item(i)
+            if item.checkState() == Qt.CheckState.Checked:
+                page = item.data(Qt.ItemDataRole.UserRole)
+                if page is not None:
+                    pages.append(page)
+        return pages
+
     def enqueue(self) -> None:
         page = self.current_page()
         if not self.info or not page:
@@ -1358,8 +1439,18 @@ class MainWindow(QMainWindow):
             self._set_hint("缺少 ffmpeg：视频需要合并音轨，MP3 需要转码。请先点击右上角安装", "hintError")
             return
 
-        batch = self.page_row.isVisible() and self.page_combo.currentData() == 0
-        targets = self.info.pages if batch else [page]
+        if self.info.kind == "favlist":
+            targets = self._selected_fav_pages()
+            if not targets:
+                self._set_hint("请先在收藏夹列表里勾选要下载的视频", "hintError")
+                return
+            batch = True
+        elif self.page_row.isVisible() and self.all_pages_check.isChecked():
+            targets = self.info.pages
+            batch = True
+        else:
+            targets = [page]
+            batch = False
         if len(self.info.pages) == 1 and not self.info.pages[0].audios and self.mode != MODE_VIDEO:
             self._set_hint("这个视频没有独立音轨，无法单独下载音频", "hintError")
             return
@@ -1380,7 +1471,8 @@ class MainWindow(QMainWindow):
             self._set_hint("没有可下载的内容", "hintError")
             return
         if batch:
-            self._log(f"已批量加入 {added} 个分 P")
+            word = "视频" if self.info.kind == "favlist" else "分 P"
+            self._log(f"已批量加入 {added} 个{word}")
         self._save_settings()
         self._start_next()
 
@@ -1391,7 +1483,14 @@ class MainWindow(QMainWindow):
             self._log(f"跳过 P{page.index}：没有可用的视频流")
             return None, ""
         multi = bool(self.info and len(self.info.pages) > 1)
-        title = self.info.title if self.info and not multi else f"{self.info.title} P{page.index}"
+        if self.info and self.info.kind == "favlist":
+            title = page.title or f"P{page.index}"
+            if any(p.title == page.title and p.index != page.index for p in self.info.pages):
+                title = f"{title} P{page.index}"
+        elif self.info and multi:
+            title = f"{self.info.title} P{page.index}"
+        else:
+            title = self.info.title if self.info else page.title
         spec = DownloadSpec(
             title=title,
             url=page.url,
