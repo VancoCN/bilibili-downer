@@ -3,6 +3,15 @@
 一个纯 Python + PySide6 的桌面小工具：**粘贴链接 → 解析 → 选清晰度 → 下载视频/音频**，全程图形界面，不需要命令行。
 思路参考了 [astrbot_plugin_bili_player](https://github.com/57Darling02/astrbot_plugin_listen_music) 的扫码登录与清晰度选择，但这里是独立桌面程序。
 
+## 下载（免安装，开箱即用）
+
+| 版本 | 体积 | 说明 |
+| --- | --- | --- |
+| [完整版](https://github.com/VancoCN/bilibili-downer/releases/download/v1.3.0/BiliDownloader-win64-full.zip) | ~195 MB | 内置 ffmpeg，视频/MP3 全部功能开箱可用 |
+| [精简版](https://github.com/VancoCN/bilibili-downer/releases/download/v1.3.0/BiliDownloader-win64-lite.zip) | ~69 MB | 只有 exe；视频/MP3 需点右上角联网安装 ffmpeg |
+
+解压后双击 `BiliDownloader.exe` 即可，不需要安装 Python。发布页：<https://github.com/VancoCN/bilibili-downer/releases>
+
 ## 功能
 
 | 能力 | 说明 |
